@@ -1,0 +1,14 @@
+# tool-args
+
+> Zero-dependency Python package that checks AI agent tool arguments before a tool runs: per-tool rules (path globs, URL schemes and domain allow lists, number ranges, string patterns) and default blocks for SSRF (private, loopback, cloud metadata addresses, obfuscated IPv4) and path traversal in every string argument. Deterministic (no DNS, no filesystem). Works alone or as a tooljigi gate. Python 3.11+.
+
+Install: `pip install tool-args`.
+
+- `ArgsGuard({tool: {"args": {name: {"type": "path"|"url"|"number"|"string"|"any", ...}}, "extra": "allow"|"deny", "defaults": True}}, block_internal_urls=True, block_traversal=True)`.
+- Rule keys: path `globs`, `deny_globs`; url `schemes`, `domains` (`*.example.com`), `deny_domains`; number `min`, `max`, `integer`; string `max_length`, `pattern`, `choices`; all `required`. Dotted names for nested args.
+- `guard.violations(tool, args) -> [Violation]`; `@guard.validate` raises `ArgumentRejected`.
+- tooljigi: `gates=[ArgsGuard]` with `[args.tools.<tool>.args.<arg>]` tables. Denial reason `invalid_argument:<arg>: <why>`.
+
+## Docs
+
+- [README](https://github.com/DavidLeeeee/tool-args/blob/main/README.md)
