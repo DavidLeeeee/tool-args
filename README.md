@@ -79,10 +79,17 @@ Denials read like `invalid_argument:url: private or internal address`.
 
 ## Limits
 
-- **No DNS.** A public name that resolves to a private address (DNS rebinding) is not caught; use a `domains` allow list for tools that fetch URLs.
+- **No DNS.** A public name that resolves to a private address (DNS rebinding) is not caught; use a `domains` allow list for tools that fetch URLs. Names that are internal by definition (`.internal`, `.local`, `.localdomain`, `.home.arpa`, `.lan`, `localhost`) and public wildcard-DNS services (`nip.io`, `sslip.io`, `xip.io`, `traefik.me`, `localtest.me`, `lvh.me`, `vcap.me`) are refused without a lookup.
 - **No filesystem.** Paths are checked as text: symlinks are not followed. Combine with a sandbox or a chroot-like tool root.
+- **What the default block catches:** `scheme://` URLs anywhere in a string (also `scheme:\\`), and strings that are only a host with a port or a path (`//10.0.0.5/x`, `localhost:8080`, `127.0.0.1:6379`) or only an IP. Addresses in every spelling: decimal, hex, octal, IPv4-mapped, NAT64, 6to4 and Teredo IPv6. Traversal also when percent-encoded (repeatedly) or overlong UTF-8. Mapping keys and bytes are checked like values.
+- **What cannot be checked is refused:** arguments nested deeper than 20 levels or holding more than 10,000 values, URLs over 8,192 and paths over 4,096 characters.
+- **Globs:** allow globs match case-sensitively, deny globs case-insensitively (Windows and macOS file names ignore case). Matching runs in linear time, whatever the path.
 
 OWASP Top 10 for Agentic Applications: **ASI02** (tool misuse and exploitation: SSRF, path traversal through tool arguments) and **ASI05** (unexpected code execution through unsafe arguments).
+
+## Stability
+
+From 1.0.0 this package follows [Semantic Versioning](https://semver.org/). The public API is everything exported in `__all__`, plus the `[args]` section. Breaking changes come only in a new major version; something to be removed first warns (`DeprecationWarning`) for at least one minor release. Security fixes go to the latest minor release of the current major version (see [SECURITY.md](SECURITY.md)).
 
 ## License
 

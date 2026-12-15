@@ -24,6 +24,7 @@ _TOOL_KEYS = frozenset({"args", "extra", "defaults"})
 _TOP_KEYS = frozenset({"block_internal_urls", "block_traversal", "tools"})
 _MISSING = object()
 MAX_DEPTH = 20
+MAX_VALUES = 10_000
 
 
 class ArgumentRejected(Exception):
@@ -135,17 +136,38 @@ def _lookup(args: Mapping[str, Any], dotted: str) -> object:
     return value
 
 
-def _strings(value: object, path: str, depth: int = 0) -> Iterator[tuple[str, str]]:
+class _TooComplex(Exception):
+    def __init__(self, where: str, reason: str) -> None:
+        super().__init__(reason)
+        self.where = where
+        self.reason = reason
+
+
+def _strings(value: object, path: str, depth: int = 0, seen: list[int] | None = None) -> Iterator[tuple[str, str]]:
+    """Every string in the arguments, mapping keys and bytes included.
+
+    Arguments nested deeper than ``MAX_DEPTH`` or holding more than ``MAX_VALUES`` values raise
+    :class:`_TooComplex`: what cannot be checked is refused, never skipped.
+    """
+    count = seen if seen is not None else [0]
+    count[0] += 1
+    if count[0] > MAX_VALUES:
+        raise _TooComplex(path or "(arguments)", f"more than {MAX_VALUES} values")
     if depth > MAX_DEPTH:
-        return
+        raise _TooComplex(path or "(arguments)", f"nested deeper than {MAX_DEPTH} levels")
     if isinstance(value, str):
         yield path, value
+    elif isinstance(value, bytes | bytearray | memoryview):
+        yield path, bytes(value).decode("latin-1")
     elif isinstance(value, Mapping):
         for k, v in value.items():
-            yield from _strings(v, f"{path}.{k}" if path else str(k), depth + 1)
+            where = f"{path}.{k}" if path else str(k)
+            if isinstance(k, str | bytes):
+                yield from _strings(k, f"{where}(key)", depth + 1, count)
+            yield from _strings(v, where, depth + 1, count)
     elif isinstance(value, list | tuple | set | frozenset):
         for i, v in enumerate(value):
-            yield from _strings(v, f"{path}[{i}]", depth + 1)
+            yield from _strings(v, f"{path}[{i}]", depth + 1, count)
 
 
 class ArgsGuard:
@@ -160,6 +182,7 @@ class ArgsGuard:
 
     Checks are lexical: no DNS lookups (a public name that resolves to a private address is not
     caught, use a domain allow list) and no filesystem access (symlinks are not followed).
+    Arguments too deeply nested or too large to check completely are refused.
     """
 
     name = "args"
@@ -230,14 +253,17 @@ class ArgsGuard:
             if not rules.extra:
                 known = {n.split(".")[0] for n in rules.args}
                 found.extend(Violation(tool, k, "unexpected argument") for k in args if k not in known)
-        if defaults:
-            for where, text in _strings(args, ""):
-                if self.block_internal_urls:
-                    for url in find_urls(text):
-                        if any(is_internal_host(host) for host in url_hosts(url)):
-                            found.append(Violation(tool, where, "private or internal address"))
-                if self.block_traversal and has_traversal(text):
-                    found.append(Violation(tool, where, "path traversal (..)"))
+        if defaults and (self.block_internal_urls or self.block_traversal):
+            try:
+                for where, text in _strings(args, ""):
+                    if self.block_internal_urls:
+                        for url in find_urls(text):
+                            if any(is_internal_host(host) for host in url_hosts(url)):
+                                found.append(Violation(tool, where, "private or internal address"))
+                    if self.block_traversal and has_traversal(text):
+                        found.append(Violation(tool, where, "path traversal (..)"))
+            except _TooComplex as exc:
+                found.append(Violation(tool, exc.where, exc.reason))
         return list(dict.fromkeys(found))
 
     def check(self, ctx: Any) -> dict[str, str] | None:

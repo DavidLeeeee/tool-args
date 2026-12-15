@@ -187,7 +187,8 @@ def test_default_blocks_everywhere() -> None:
     deep_bad: Any = "../x"
     for _ in range(30):
         deep_bad = [deep_bad]
-    assert reasons(g, "t", {"deep": deep, "deep_bad": deep_bad}) == []
+    too_deep = reasons(g, "t", {"deep": deep, "deep_bad": deep_bad})
+    assert too_deep and all(r.endswith("nested deeper than 20 levels") for r in too_deep)  # refused, never skipped
     off = ArgsGuard.from_config({"block_internal_urls": False, "block_traversal": False})
     assert reasons(off, "t", {"u": "http://127.0.0.1", "p": "../x"}) == []
     assert reasons(ArgsGuard.from_config(CONFIG), "write_file", {"content": "../x http://127.0.0.1"}) == []
