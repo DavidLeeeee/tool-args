@@ -116,8 +116,8 @@ def test_traversal_still_encoded_after_four_rounds_is_refused() -> None:
 
 
 def test_deny_globs_ignore_case_allow_globs_do_not() -> None:
-    assert check_path("SECRETS/key", deny_globs=["secrets/**"]) == "path 'SECRETS/key' denied"
-    assert check_path("Data/x.csv", globs=["data/*.csv"]) == "path 'Data/x.csv' outside the allowed folders"
+    assert check_path("SECRETS/key", deny_globs=["secrets/**"]) == "path denied"
+    assert check_path("Data/x.csv", globs=["data/*.csv"]) == "path outside the allowed folders"
 
 
 def test_length_limits() -> None:
@@ -259,9 +259,9 @@ def test_dotted_rules_reach_into_lists() -> None:
     )
     assert guard.violations("fetch", {"opts": {"url": "https://example.com/"}}) == []
     bad = guard.violations("fetch", {"opts": [{"url": "https://example.com/"}, {"url": "https://evil.com/"}]})
-    assert [v.reason for v in bad] == ["domain 'evil.com' not allowed"]
+    assert [v.reason for v in bad] == ["domain not allowed"]
     nested = guard.violations("fetch", {"opts": [[{"url": "https://evil.com/"}]]})
-    assert [v.reason for v in nested] == ["domain 'evil.com' not allowed"]
+    assert [v.reason for v in nested] == ["domain not allowed"]
     assert [v.reason for v in guard.violations("fetch", {"opts": [{"url": "https://example.com/"}, {}]})] == [
         "required"
     ]
@@ -271,3 +271,11 @@ def test_dotted_rules_reach_into_lists() -> None:
 def test_url_hosts_skips_unusable_names() -> None:
     assert url_hosts("http://" + "a" * 70 + "/") == set()  # label too long for IDNA
     assert url_hosts("http://'/") == {"'"}  # nothing left once the quote is stripped
+
+
+def test_reasons_never_quote_the_argument() -> None:
+    secret = "https://user:sk-live-SECRET@evil.com/?token=sk-live-SECRET"
+    assert "SECRET" not in (check_url(secret, domains=["example.com"]) or "")
+    assert "SECRET" not in (check_url("ftp-SECRET://x", schemes=["https"]) or "")
+    assert "SECRET" not in (check_path("/home/SECRET/key", globs=["/data/**"]) or "")
+    assert "SECRET" not in (check_path("/data/SECRET.env", globs=["/data/**"], deny_globs=["**/*.env"]) or "")

@@ -65,17 +65,17 @@ def test_url_rules() -> None:
     assert check_url("http://a.com\\@127.0.0.1/").startswith("malformed")
     assert check_url("http://a.com:99999/") == "malformed URL"
     assert check_url("http://[bad/") == "malformed URL"
-    assert check_url("ftp://a.com/") == "scheme 'ftp' not allowed"
-    assert check_url("a.com/path") == "scheme '(none)' not allowed"
+    assert check_url("ftp://a.com/") == "scheme not allowed"
+    assert check_url("a.com/path") == "scheme not allowed"
     assert check_url("http:///path") == "URL has no host"
     assert check_url("http://127.0.0.1/", block_internal=False) is None
     allow = {"domains": ["api.github.com", "*.example.com"]}
     assert check_url("https://api.github.com/x", **allow) is None
     assert check_url("https://docs.example.com/", **allow) is None
-    assert check_url("https://example.com/", **allow) == "domain 'example.com' not allowed"
-    assert check_url("https://evil.com/", **allow) == "domain 'evil.com' not allowed"
+    assert check_url("https://example.com/", **allow) == "domain not allowed"
+    assert check_url("https://evil.com/", **allow) == "domain not allowed"
     assert check_url("https://API.GitHub.com./", **allow) is None
-    assert check_url("https://ads.example.com/", deny_domains=["*.example.com"]) == "domain 'ads.example.com' denied"
+    assert check_url("https://ads.example.com/", deny_domains=["*.example.com"]) == "domain denied"
     assert check_url("https://bücher.example/", domains=["xn--bcher-kva.example"]) is None
 
 
@@ -101,13 +101,13 @@ def test_paths() -> None:
     assert check_path("../x") == "path traversal (..)"
     globs = ["docs/**", "/data/*.csv", "notes/?.txt"]
     assert check_path("docs/a/b/c.md", globs=globs) is None
-    assert check_path("docs", globs=["docs/**"]) == "path 'docs' outside the allowed folders"
+    assert check_path("docs", globs=["docs/**"]) == "path outside the allowed folders"
     assert check_path("/data/x.csv", globs=globs) is None
-    assert check_path("/data/sub/x.csv", globs=globs) == "path '/data/sub/x.csv' outside the allowed folders"
+    assert check_path("/data/sub/x.csv", globs=globs) == "path outside the allowed folders"
     assert check_path("notes/a.txt", globs=globs) is None
     assert check_path("**/secret", globs=["**/secret"]) is None
     assert check_path("a/b/secret", globs=["**/secret"]) is None
-    assert check_path("docs/.env", globs=globs, deny_globs=["**/.env"]) == "path 'docs/.env' denied"
+    assert check_path("docs/.env", globs=globs, deny_globs=["**/.env"]) == "path denied"
     assert check_path("../x", block_traversal=False) is None
 
 
@@ -147,10 +147,8 @@ def test_rules_per_tool() -> None:
     g = ArgsGuard.from_config(CONFIG)
     assert reasons(g, "read_file", {"path": "docs/a.md"}) == []
     assert reasons(g, "read_file", {}) == ["path: required"]
-    assert reasons(g, "read_file", {"path": ["docs/a", "/etc/x"]}) == [
-        "path: path '/etc/x' outside the allowed folders"
-    ]
-    assert reasons(g, "fetch", {"url": "http://a.example.com"}) == ["url: scheme 'http' not allowed"]
+    assert reasons(g, "read_file", {"path": ["docs/a", "/etc/x"]}) == ["path: path outside the allowed folders"]
+    assert reasons(g, "fetch", {"url": "http://a.example.com"}) == ["url: scheme not allowed"]
     assert (
         reasons(
             g, "transfer", {"amount": 5, "currency": "KRW", "memo": "rent", "options": {"callback": "https://x.com"}}
@@ -199,7 +197,7 @@ def test_gate_contract() -> None:
     assert g.check(Ctx("read_file", {"path": "docs/a.md"})) is None
     assert g.check(Ctx("read_file", {"path": "/etc/passwd"})) == {
         "verdict": "deny",
-        "reason": "invalid_argument:path: path '/etc/passwd' outside the allowed folders",
+        "reason": "invalid_argument:path: path outside the allowed folders",
     }
     assert g.check(Ctx("read_file", None, phase="list")) is None
     assert g.check(Ctx("t", ["not", "a", "mapping"]))["verdict"] == "deny"  # type: ignore[index]
@@ -250,7 +248,7 @@ def test_validate_decorator() -> None:
         assert await fetch("https://a.example.com/") == "https://a.example.com/"
         with pytest.raises(ArgumentRejected) as info:
             await fetch("https://evil.com/")
-        assert info.value.violations[0].reason == "domain 'evil.com' not allowed"
+        assert info.value.violations[0].reason == "domain not allowed"
 
     asyncio.run(run())
     with pytest.raises(ValueError, match="name="):

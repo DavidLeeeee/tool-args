@@ -185,7 +185,7 @@ def check_url(
     deny_domains: Iterable[str] = (),
     block_internal: bool = True,
 ) -> str | None:
-    """Why the URL is not allowed, or None."""
+    """Why the URL is not allowed, or None. The reason never quotes the URL: it reaches logs and audit sinks."""
     if not isinstance(value, str):
         return "not a URL string"
     if len(value) > MAX_URL_LENGTH:
@@ -199,16 +199,16 @@ def check_url(
     except (ValueError, UnicodeError):
         return "malformed URL"
     if parts.scheme.lower() not in {s.lower() for s in schemes}:
-        return f"scheme {parts.scheme or '(none)'!r} not allowed"
+        return "scheme not allowed"
     if not host:
         return "URL has no host"
     if block_internal and is_internal_host(host):
         return "private or internal address"
     allowed = list(domains)
     if allowed and not any(_domain_matches(host, d) for d in allowed):
-        return f"domain {_show(host)} not allowed"
+        return "domain not allowed"
     if any(_domain_matches(host, d) for d in deny_domains):
-        return f"domain {_show(host)} denied"
+        return "domain denied"
     return None
 
 
@@ -281,11 +281,6 @@ def glob_match(pattern: str, path: str) -> bool:
     return (end, False) in current
 
 
-def _show(value: str, limit: int = 80) -> str:
-    """A value for an error message: quoted, and cut so a huge argument cannot flood logs."""
-    return repr(value if len(value) <= limit else value[:limit] + "...")
-
-
 def normalize_path(value: str) -> str:
     """``\\`` to ``/``, no ``./`` segments, no repeated slashes. Lexical only."""
     path = value.replace("\\", "/")
@@ -324,6 +319,7 @@ def check_path(
     """Why the path is not allowed, or None. ``*`` stays inside a folder, ``**`` crosses folders.
 
     Allow globs match case-sensitively, deny globs case-insensitively (the safe side of each).
+    The reason never quotes the path: it reaches logs and audit sinks.
     """
     if not isinstance(value, str):
         return "not a path string"
@@ -336,10 +332,10 @@ def check_path(
     path = normalize_path(value)
     allowed = list(globs)
     if allowed and not any(glob_match(normalize_path(g), path) for g in allowed):
-        return f"path {_show(path)} outside the allowed folders"
+        return "path outside the allowed folders"
     # Deny lists match the way Windows and macOS open files: "SECRETS/key", "secrets./key",
     # "\\\\?\\C:\\secrets\\key" and "secrets/key::$DATA" are all "secrets/key".
     readings = {path.casefold(), windows_fold(path)}
     if any(glob_match(normalize_path(g).casefold(), reading) for g in deny_globs for reading in readings):
-        return f"path {_show(path)} denied"
+        return "path denied"
     return None

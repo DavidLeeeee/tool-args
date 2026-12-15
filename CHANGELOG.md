@@ -6,12 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
-## [1.0.0rc1] - 2026-12-15
-
-Release candidate for 1.0.0 (install with `pip install --pre`).
+## [1.0.0] - 2026-12-15
 
 ### Security
 
+- Reasons quoted the rejected value (`path '/home/x/.env' denied`, `domain 'internal.corp' not
+  allowed`), and reasons reach every audit sink and debug log; a URL can carry a token. Reasons now
+  name only the rule (`path denied`, `domain not allowed`, `scheme not allowed`).
 - Arguments nested deeper than 20 levels were skipped by the default checks; they are now refused,
   as are arguments with more than 10,000 values.
 - Mapping keys and `bytes` values were not checked; they are now checked like other strings.
@@ -59,6 +60,6 @@ From 1.0.0 this package follows Semantic Versioning; see "Stability" in the READ
 - `@guard.validate` decorator (sync and async) and the gate contract for tooljigi.
 - Helpers: `check_url`, `check_path`, `is_internal_host`, `has_traversal`, `find_urls`, `url_hosts`.
 
-[Unreleased]: https://github.com/DavidLeeeee/tool-args/compare/v1.0.0rc1...HEAD
-[1.0.0rc1]: https://github.com/DavidLeeeee/tool-args/compare/v0.1.0...v1.0.0rc1
+[Unreleased]: https://github.com/DavidLeeeee/tool-args/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/DavidLeeeee/tool-args/compare/v0.1.0...v1.0.0
 [0.1.0]: https://github.com/DavidLeeeee/tool-args/releases/tag/v0.1.0
