@@ -19,6 +19,7 @@ from tool_args.checks import (
     glob_match,
     has_traversal,
     is_internal_host,
+    url_hosts,
 )
 from tool_args.guard import MAX_VALUES
 
@@ -86,7 +87,16 @@ def test_ordinary_values_pass(value: str) -> None:
 def test_public_nat64_and_find_urls() -> None:
     assert not is_internal_host("64:ff9b::808:808")
     assert find_urls("") == [] and find_urls("plain words") == []
-    assert find_urls("see http://a.example/x and more") == ["http://a.example/x"]
+    assert find_urls("see http://a.example/x and more") == ["http://a.example"]
+    assert find_urls("https://a.com/r?u=http://127.0.0.1/x") == ["https://a.com", "http://127.0.0.1"]
+    assert find_urls("http: nothing") == []
+
+
+def test_endless_user_info_keeps_the_host() -> None:
+    assert reasons({"q": "http://" + "a@" * 5000 + "127.0.0.1/"}) == ["q: private or internal address"]
+    started = time.perf_counter()
+    assert reasons({"q": "http:" * 50_000}) == []
+    assert time.perf_counter() - started < 5
 
 
 @pytest.mark.parametrize(
@@ -174,3 +184,90 @@ def test_teredo_int_keys_and_traversal_only_guard() -> None:
     assert [v.reason for v in traversal_only.violations("t", {"u": "http://127.0.0.1/", "p": "../x"})] == [
         "path traversal (..)"
     ]
+
+
+# ------------------------------------------------- 1.0 re-review: bypasses found after rc1 work
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "http://x'@169.254.169.254/latest/meta-data/",  # quote in the user part: the reader stops, the parser does not
+        'http://x"@127.0.0.1/',
+        "http://x<@127.0.0.1/",
+        "http:/127.0.0.1/",  # web schemes with one slash or none still reach the host
+        "http:127.0.0.1:8080/admin",
+        "HTTPS:\\\\127.0.0.1",
+        "see 'http://127.0.0.1'",
+        "(see http://127.0.0.1)",
+        "http://[::127.0.0.1]/",  # IPv4-compatible IPv6
+        "http://[64:ff9b:1::a00:1]/",  # local-use NAT64
+    ],
+)
+def test_more_internal_url_spellings_are_found(text: str) -> None:
+    assert reasons({"q": text}) == ["q: private or internal address"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["https://example.com/a?b='c'", "mailto:x@example.com", "ratio 3:2", "ftp:", "https://example.com/(x)"],
+)
+def test_ordinary_text_is_not_flagged(text: str) -> None:
+    assert reasons({"q": text}) == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "secret./key",
+        "secret /key",
+        "secret/key::$DATA",
+        "secret:stream/key",
+        "\\\\?\\C:\\proj\\secret\\key",
+        "\\\\.\\C:\\proj\\secret\\key",
+        "\\\\?\\UNC\\server\\share\\secret\\key",
+    ],
+)
+def test_windows_spellings_of_a_denied_file(path: str) -> None:
+    assert check_path(path, deny_globs=["**/secret/**", "secret/**"]) is not None
+
+
+def test_drive_in_a_deny_glob() -> None:
+    assert check_path("\\\\.\\C:\\secret\\k", deny_globs=["C:/secret/**"]) is not None
+    assert check_path("C:/public/k", deny_globs=["C:/secret/**"]) is None
+
+
+def test_huge_numbers_are_checked_not_crashed() -> None:
+    guard = ArgsGuard(tools={"pay": {"args": {"amount": {"type": "number", "max": 100}}}})
+    [violation] = guard.violations("pay", {"amount": 10**400})
+    assert "is above 100" in violation.reason and "digits" in violation.reason
+    whole = ArgsGuard(tools={"pay": {"args": {"n": {"type": "number", "integer": True, "min": 0}}}})
+    assert whole.violations("pay", {"n": 10**400}) == []
+    assert [v.reason for v in whole.violations("pay", {"n": float("inf")})] == ["not a number"]
+    assert [v.reason for v in whole.violations("pay", {"n": 1.5})] == ["not a whole number"]
+
+
+@pytest.mark.parametrize("bound", [float("nan"), float("inf")])
+def test_limits_must_be_finite(bound: float) -> None:
+    with pytest.raises(ValueError, match="finite"):
+        ArgsGuard(tools={"pay": {"args": {"amount": {"type": "number", "max": bound}}}})
+
+
+def test_dotted_rules_reach_into_lists() -> None:
+    guard = ArgsGuard(
+        tools={"fetch": {"args": {"opts.url": {"type": "url", "domains": ["example.com"], "required": True}}}}
+    )
+    assert guard.violations("fetch", {"opts": {"url": "https://example.com/"}}) == []
+    bad = guard.violations("fetch", {"opts": [{"url": "https://example.com/"}, {"url": "https://evil.com/"}]})
+    assert [v.reason for v in bad] == ["domain 'evil.com' not allowed"]
+    nested = guard.violations("fetch", {"opts": [[{"url": "https://evil.com/"}]]})
+    assert [v.reason for v in nested] == ["domain 'evil.com' not allowed"]
+    assert [v.reason for v in guard.violations("fetch", {"opts": [{"url": "https://example.com/"}, {}]})] == [
+        "required"
+    ]
+    assert guard.violations("fetch", {"opts": []}) == []
+
+
+def test_url_hosts_skips_unusable_names() -> None:
+    assert url_hosts("http://" + "a" * 70 + "/") == set()  # label too long for IDNA
+    assert url_hosts("http://'/") == {"'"}  # nothing left once the quote is stripped

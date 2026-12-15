@@ -22,6 +22,17 @@ Release candidate for 1.0.0 (install with `pip install --pre`).
 - Traversal percent-encoded more than once (`%252e%252e`) or written as overlong UTF-8 (`%c0%ae`) is detected.
 - A crafted path could make glob matching run for minutes (regular-expression backtracking). Globs are
   now matched in linear time, checked against the regex meaning by a property test.
+- More internal-URL spellings in text were missed: a quote or bracket in the user part
+  (`http://x'@169.254.169.254/`), web schemes with one slash or none (`http:/127.0.0.1`,
+  `http:127.0.0.1`), punctuation around the host (`(http://127.0.0.1)`), URLs inside URLs, the
+  IPv4-compatible form `[::127.0.0.1]` and local-use NAT64 (`64:ff9b:1::/48`). URL search is linear
+  in the text length.
+- Deny globs could be bypassed on Windows with `secret./key`, `secret /key`, `secret/key::$DATA` or a
+  `\\?\` / `\\.\` prefix; these now match like the file Windows opens.
+- A rule on a dotted name (`opts.url`) was skipped when the model sent a list (`opts: [{url: ...}]`);
+  every item is now checked.
+- `10**400` in a `number` argument raised `OverflowError` instead of being checked; `max = nan` (or
+  `inf`) in the configuration switched the limit off and is now refused.
 
 ### Changed
 
@@ -30,10 +41,11 @@ Release candidate for 1.0.0 (install with `pip install --pre`).
 - URLs longer than 8,192 and paths longer than 4,096 characters are refused; values in messages are
   cut to 80 characters.
 - New public function `glob_match`.
+- `find_urls` returns each URL as scheme and authority (user info, host, port), without the path.
 
 ### Stability
 
-From 1.0.0 this package follows Semantic Versioning; see "Stability" in the README.
+From 1.0.0 this package follows Semantic Versioning; see "Stability" in the README. SECURITY.md: the previous minor release also gets security fixes for six months; deprecation and Python support rules are written down. Reason codes are part of the API.
 
 ## [0.1.0] - 2026-12-14
 

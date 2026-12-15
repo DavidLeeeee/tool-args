@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bisect
 import ipaddress
 import re
 import socket
@@ -27,7 +28,14 @@ WILDCARD_DNS = ("nip.io", "sslip.io", "xip.io", "traefik.me", "localtest.me", "l
 MAX_URL_LENGTH = 8192
 MAX_PATH_LENGTH = 4096
 _NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
-_URL_IN_TEXT = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:[/\\]{2}[^\s\"'<>]+")
+_NAT64_LOCAL = ipaddress.IPv6Network("64:ff9b:1::/48")
+# A scheme followed by "//" (or "\\"). Web schemes also count with one slash or none: browsers and
+# WHATWG URL parsers read "http:/127.0.0.1" and "http:127.0.0.1" as http://127.0.0.1/.
+_URL_START = re.compile(r"(?i)\b(?:(https?|wss?|ftp):[/\\]*|[a-z][a-z0-9+.-]*:[/\\]{2})")
+_AUTHORITY_END = re.compile(r"[\s/?#]")
+_QUOTE = re.compile(r"[\"'<>`]")
+MAX_AUTHORITY = 1024
+_HOST_EDGE = "'\"()[]{}<>,;!?`"
 # A whole string that is a host (IP literal or name) followed by a port or a path: "10.0.0.5:6379",
 # "localhost:8080/admin", "[::1]/x". Bare words are not matched, so "metadata" as a query is fine.
 _BARE_HOST = re.compile(r"(?:[/\\]{2})?(\[[0-9A-Fa-f:.%]+\]|[A-Za-z0-9._-]+)(?::\d{1,5})?(?:[/\\?#].*)?", re.DOTALL)
@@ -40,14 +48,37 @@ _LEGACY_IPV4 = re.compile(r"[0-9a-fx.]+", re.IGNORECASE)
 
 
 def find_urls(text: str) -> list[str]:
-    """Every ``scheme://...`` run in a string (also ``scheme:\\\\``; stops at spaces and quotes).
+    """Every URL in a string, as ``scheme://`` plus its authority (user info, host, port).
 
-    A string that is only a host with a port or a path (``//10.0.0.5/x``, ``localhost:8080``,
-    ``127.0.0.1:6379``), or only an IP address, counts as a URL too.
+    Found: ``scheme://...``, ``scheme:\\\\...``, and for web schemes also ``http:/host`` and
+    ``http:host`` (browsers read those as ``http://host``). URLs inside URLs are found too
+    (``https://a.com/r?u=http://127.0.0.1``). When the authority contains a quote or bracket,
+    two readings are returned: cut at the quote (what a reader sees) and whole (what a parser
+    uses: ``http://x'@169.254.169.254`` reaches 169.254.169.254). A string that is only a host
+    with a port or a path (``//10.0.0.5/x``, ``localhost:8080``, ``127.0.0.1:6379``), or only an
+    IP address, counts as a URL too.
     """
-    urls: list[str] = _URL_IN_TEXT.findall(text)
-    if urls:
-        return urls
+    found: dict[str, None] = {}
+    starts = list(_URL_START.finditer(text))
+    if starts:
+        ends = [m.start() for m in _AUTHORITY_END.finditer(text)]
+        for start in starts:
+            begin = start.end()
+            index = bisect.bisect_left(ends, begin)
+            end = ends[index] if index < len(ends) else len(text)
+            if end == begin:
+                continue
+            # The host is after the *last* "@" of the authority, so an endless user-info part is
+            # cut from the front: what is left still names the same host.
+            authority = text[max(begin, end - MAX_AUTHORITY) : end]
+            scheme = start.group(1)
+            head = f"{scheme}://" if scheme else start.group(0)
+            found[head + authority] = None
+            short = _QUOTE.split(authority, maxsplit=1)[0]
+            if short and short != authority:
+                found[head + short] = None
+        return list(found)
+    urls: list[str] = []
     stripped = text.strip()
     match = _BARE_HOST.fullmatch(stripped)
     if match is not None:
@@ -59,15 +90,22 @@ def find_urls(text: str) -> list[str]:
 
 
 def url_hosts(url: str) -> set[str]:
-    """Hosts a URL may reach. Parsers disagree on backslashes, so both readings are returned."""
+    """Hosts a URL may reach. Parsers disagree on backslashes and on punctuation around a host,
+    so every reading is returned (``127.0.0.1)`` and ``(127.0.0.1`` count as ``127.0.0.1``)."""
     hosts = set()
     for candidate in (url, url.replace("\\", "/")):
         try:
             host = urllib.parse.urlsplit(candidate).hostname
-            if host:
-                hosts.add(normalize_host(host))
         except (ValueError, UnicodeError):
             continue
+        if not host:
+            continue
+        for variant in (host, host.strip(_HOST_EDGE)):
+            try:
+                if variant:
+                    hosts.add(normalize_host(variant))
+            except UnicodeError:
+                continue
     return hosts
 
 
@@ -99,11 +137,12 @@ def _ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
 
 
 def _embedded_ipv4(ip: ipaddress.IPv6Address) -> list[ipaddress.IPv4Address]:
-    """IPv4 addresses an IPv6 address carries (mapped, 6to4, Teredo, NAT64)."""
+    """IPv4 addresses an IPv6 address carries (mapped, compatible, 6to4, Teredo, NAT64)."""
     found = [a for a in (ip.ipv4_mapped, ip.sixtofour) if a is not None]
     if ip.teredo is not None:
         found.extend(ip.teredo)
-    if ip in _NAT64:
+    if ip in _NAT64 or ip in _NAT64_LOCAL or int(ip) >> 32 == 0:
+        # NAT64 and the deprecated IPv4-compatible form (::127.0.0.1) carry it in the last 32 bits
         found.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
     return found
 
@@ -255,6 +294,26 @@ def normalize_path(value: str) -> str:
     return lead + "/".join(segments)
 
 
+_WIN_PREFIX = re.compile(r"^/[?.]/(?:unc/)?", re.IGNORECASE)
+_DRIVE = re.compile(r"[A-Za-z]:")
+
+
+def windows_fold(path: str) -> str:
+    """The file Windows would open: no ``\\\\?\\`` / ``\\\\.\\`` prefix, no trailing dots or spaces in a
+    name, no ``:stream`` suffix, case folded. *path* is already normalized (see :func:`normalize_path`)."""
+    path = _WIN_PREFIX.sub("", path)
+    if path.startswith("/") and _DRIVE.match(path, 1) and path[3:4] in ("", "/"):
+        path = path[1:]  # "\\\\.\\C:\\x" normalizes to "/C:/x"
+    out = []
+    for segment in path.split("/"):
+        if not _DRIVE.fullmatch(segment):
+            segment = segment.split(":", 1)[0]  # name:stream and name::$DATA are the file itself
+        if segment not in (".", ".."):
+            segment = segment.rstrip(". ")
+        out.append(segment)
+    return "/".join(out).casefold()
+
+
 def check_path(
     value: object,
     *,
@@ -278,7 +337,9 @@ def check_path(
     allowed = list(globs)
     if allowed and not any(glob_match(normalize_path(g), path) for g in allowed):
         return f"path {_show(path)} outside the allowed folders"
-    # Deny lists ignore case: on Windows and macOS "SECRETS/key" is the same file as "secrets/key".
-    if any(glob_match(normalize_path(g).casefold(), path.casefold()) for g in deny_globs):
+    # Deny lists match the way Windows and macOS open files: "SECRETS/key", "secrets./key",
+    # "\\\\?\\C:\\secrets\\key" and "secrets/key::$DATA" are all "secrets/key".
+    readings = {path.casefold(), windows_fold(path)}
+    if any(glob_match(normalize_path(g).casefold(), reading) for g in deny_globs for reading in readings):
         return f"path {_show(path)} denied"
     return None

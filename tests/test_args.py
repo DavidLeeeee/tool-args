@@ -82,7 +82,7 @@ def test_url_rules() -> None:
 def test_hosts_helpers() -> None:
     assert url_hosts("http://evil.com\\@127.0.0.1/") == {"evil.com", "127.0.0.1"}
     assert url_hosts("http://[bad") == set() and url_hosts("http:///x") == set()
-    assert find_urls("see http://a.com/x, and 'https://b.com'") == ["http://a.com/x,", "https://b.com"]
+    assert find_urls("see http://a.com/x, and 'https://b.com'") == ["http://a.com", "https://b.com'", "https://b.com"]
     assert is_internal_host("metadata") and not is_internal_host("example.com")
     assert not is_internal_host("1.2.3.4.5")
 

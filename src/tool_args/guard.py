@@ -22,7 +22,6 @@ _TYPES = {
 }
 _TOOL_KEYS = frozenset({"args", "extra", "defaults"})
 _TOP_KEYS = frozenset({"block_internal_urls", "block_traversal", "tools"})
-_MISSING = object()
 MAX_DEPTH = 20
 MAX_VALUES = 10_000
 
@@ -72,6 +71,8 @@ class Rule:
             value = options.get(key)
             if value is not None and (isinstance(value, bool) or not isinstance(value, int | float)):
                 raise TypeError(f"{where}.{key} must be a number")
+            if isinstance(value, float) and not math.isfinite(value):
+                raise ValueError(f"{where}.{key} must be a finite number (nan or inf would switch the limit off)")
         if "max_length" in options and (
             isinstance(options["max_length"], bool) or not isinstance(options["max_length"], int)
         ):
@@ -95,14 +96,17 @@ class Rule:
                 deny_domains=o.get("deny_domains", ()),
             )
         if self.type == "number":
-            if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+            if isinstance(value, bool) or not isinstance(value, int | float):
                 return "not a number"
-            if o.get("integer") and not float(value).is_integer():
+            if isinstance(value, float) and not math.isfinite(value):
+                return "not a number"
+            if o.get("integer") and isinstance(value, float) and not value.is_integer():
                 return "not a whole number"
+            # int and float compare exactly in Python, also for integers too large for a float
             if "min" in o and value < o["min"]:
-                return f"{value} is below {o['min']}"
+                return f"{_number(value)} is below {o['min']}"
             if "max" in o and value > o["max"]:
-                return f"{value} is above {o['max']}"
+                return f"{_number(value)} is above {o['max']}"
             return None
         if self.type == "string":
             if not isinstance(value, str):
@@ -127,13 +131,33 @@ def _pattern(text: str) -> re.Pattern[str]:
     return re.compile("".join(".*" if c == "*" else "." if c == "?" else re.escape(c) for c in text))
 
 
-def _lookup(args: Mapping[str, Any], dotted: str) -> object:
-    value: object = args
+def _number(value: int | float) -> str:
+    if isinstance(value, int) and value.bit_length() > 64:
+        return f"a number with about {int(value.bit_length() * 0.30103)} digits"
+    return str(value)
+
+
+def _lookup(args: Mapping[str, Any], dotted: str) -> tuple[list[object], bool]:
+    """Every value at a dotted name, and whether some place lacked it.
+
+    A list on the way is entered: ``opts.url`` reaches the ``url`` of every mapping in a list
+    ``opts`` (a rule on a nested name must not be skipped because the model sent a list).
+    """
+    values: list[object] = [args]
+    missing = False
     for part in dotted.split("."):
-        if not isinstance(value, Mapping) or part not in value:
-            return _MISSING
-        value = value[part]
-    return value
+        found: list[object] = []
+        stack = list(reversed(values))
+        while stack:
+            value = stack.pop()
+            if isinstance(value, list | tuple):
+                stack.extend(reversed(value))
+            elif isinstance(value, Mapping) and part in value:
+                found.append(value[part])
+            else:
+                missing = True
+        values = found
+    return values, missing
 
 
 class _TooComplex(Exception):
@@ -240,16 +264,15 @@ class ArgsGuard:
         defaults = all(r.defaults for r in rule_sets)
         for rules in rule_sets:
             for name, rule in rules.args.items():
-                value = _lookup(args, name)
-                if value is _MISSING:
-                    if rule.required:
-                        found.append(Violation(tool, name, "required"))
-                    continue
-                values = value if isinstance(value, list) and rule.type in ("path", "url") else [value]
-                for item in values:
-                    reason = rule.check(item)
-                    if reason:
-                        found.append(Violation(tool, name, reason))
+                values, missing = _lookup(args, name)
+                if missing and rule.required:
+                    found.append(Violation(tool, name, "required"))
+                for value in values:
+                    items = value if isinstance(value, list) and rule.type in ("path", "url") else [value]
+                    for item in items:
+                        reason = rule.check(item)
+                        if reason:
+                            found.append(Violation(tool, name, reason))
             if not rules.extra:
                 known = {n.split(".")[0] for n in rules.args}
                 found.extend(Violation(tool, k, "unexpected argument") for k in args if k not in known)

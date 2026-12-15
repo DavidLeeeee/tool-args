@@ -16,10 +16,19 @@ ask not to be.
 
 ## Supported versions
 
-Only the latest minor release receives security fixes.
+| Version | Security fixes |
+| --- | --- |
+| Latest 1.x minor release | Yes |
+| Previous 1.x minor release | Yes, for 6 months after the next minor release |
+| Older releases (all 0.x: they have known bypasses, listed in the CHANGELOG) | No: upgrade |
+
+- **Python:** every CPython version from 3.11 that has not reached its end of life. Support for a
+  Python version ends with the first minor release after its end of life.
+- **Deprecation:** before anything in the public API is removed, it raises `DeprecationWarning` for at
+  least one minor release and at least three months; it is removed only in a new major version.
 
 ## Scope
 
 In scope: a private, loopback or metadata address that passes the default block or a URL rule; a `..` traversal that passes; a value outside a declared range, glob or domain list that passes; a crash or hang on unusual input.
 
-Out of scope (documented limitations): a public name that resolves to a private address (no DNS lookups); symlinks (no filesystem access).
+Out of scope (documented limitations): a public name that resolves to a private address (no DNS lookups); symlinks and Windows 8.3 short names (no filesystem access).
